@@ -10,7 +10,7 @@ import { mutationInstanceMethods } from "@azerothian/utilize/exposed-methods";
 import {capitalize} from "@azerothian/utilize/utils/word";
 import {waterfallSync} from "@azerothian/utilize/utils/waterfall";
 import GQLManager from '../manager';
-import { Definition, DefinitionFields, SchemaCache, Association, GqlizeOptions } from '../types';
+import { Definition, DefinitionFields, SchemaCache, Association, GqlizeOptions, NativeDataType } from '../types';
 import { recordExternalType } from "./snapshot/ledger";
 import { isBuiltInputType, type AuthoredTypeSlot } from "./utils/authored-type";
 
@@ -68,6 +68,22 @@ function hasInputFields(defName: string, definition: Definition, defFields: Defi
 }
 
 /**
+ * One column's input type, built once per schema. Every input that writes a
+ * column goes through here — the model's create/update inputs and the `through`
+ * input of each relationship over a join model — because the type mapper hands
+ * back a *new* enum per call, and two instances of one name are not a schema
+ * (#87). Keyed on the name the mapper is asked for, so the `Optional` and
+ * `Required` variants stay the two distinct types they are named as.
+ */
+function columnInputType(instance: GQLManager, defName: string, fieldName: string, type: NativeDataType, schemaCache: SchemaCache): GraphQLInputType {
+  const key = JSON.stringify([defName, fieldName]);
+  if (!(key in schemaCache.columnInputTypes)) {
+    schemaCache.columnInputTypes[key] = instance.getGraphQLInputType(defName, fieldName, type) as GraphQLInputType;
+  }
+  return schemaCache.columnInputTypes[key];
+}
+
+/**
  * The `through` field of a `belongsToMany` add/set entry, typed by the join
  * model's columns. Only called in through mode (`isThroughMode`): the join model
  * is one the author registered and the permission bag lets it be seen.
@@ -93,7 +109,7 @@ function createThroughType(instance: GQLManager, defName: string, relName: strin
   return createGQLInputObject(`${defName}${capitalize(relName)}ThroughInput`, () => fieldNames.reduce((fields, fieldName) => {
     const field = joinFields[fieldName];
     fields[fieldName] = {
-      type: instance.getGraphQLInputType(through, `${fieldName}Optional`, field.type) as GraphQLInputType,
+      type: columnInputType(instance, through, `${fieldName}Optional`, field.type, schemaCache),
       description: (joinDef.comments?.fields || {})[fieldName] || field.description,
       deprecationReason: deprecationFor(joinDef, "fields", fieldName, field.deprecated),
     };
@@ -236,7 +252,7 @@ export function generateInputFields(instance: GQLManager, defName: string, defin
         // declared over the whole type union; the `Input` suffix it is called with
         // is what asks for the input side, and graphql rejects an output-only type
         // when the input object is built.
-        const type = instance.getGraphQLInputType(defName, `${fieldName}${forceOptional ? "Optional" : "Required"}`, field.type) as GraphQLInputType;
+        const type = columnInputType(instance, defName, `${fieldName}${forceOptional ? "Optional" : "Required"}`, field.type, schemaCache);
         const required = !(field.allowNull || field.autoPopulated || forceOptional);
         fields[fieldName] = {
           type: required ? new GraphQLNonNull(type as GraphQLNullableInputType) : type,

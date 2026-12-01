@@ -38,6 +38,29 @@ export function requestFrom(options: AdapterQueryOptions | undefined): RequestCo
 }
 
 /**
+ * The parts of a caller's options bag that cross over to a query on another
+ * model: the transaction, as `optionsForAdapter` routed it for that model's
+ * adapter, and the request behind `getGraphQLArgs`.
+ *
+ * The request crosses over because the other model's hooks need it as much as
+ * the caller's own — an authorization hook on a join model that finds no
+ * principal fails the whole read (#87). It is carried only when the caller had
+ * one: an accessor called from userland with no request stays a query with no
+ * request, which is what the scope-hook backstop reads as "stand aside".
+ */
+export function carriedOptions(options: AdapterQueryOptions | undefined, routed: AdapterQueryOptions | undefined): AdapterQueryOptions {
+  const carried: AdapterQueryOptions = {};
+  if (routed?.transaction !== undefined) {
+    carried.transaction = routed.transaction;
+  }
+  const getGraphQLArgs = (options as { getGraphQLArgs?: unknown } | undefined)?.getGraphQLArgs;
+  if (typeof getGraphQLArgs === "function") {
+    carried.getGraphQLArgs = getGraphQLArgs;
+  }
+  return carried;
+}
+
+/**
  * May this principal write a row it is already holding?
  *
  * The cross-adapter write accessors re-point a foreign key on an *instance*
@@ -102,9 +125,10 @@ export function filterMerger(host: AdapterRoutingHost, defName: string) {
  * The target keys a cross-adapter `belongsToMany` currently links to, read from
  * the join model. Duplicated join rows collapse to one key.
  *
- * Only the transaction is carried over from the caller's options: everything
- * else in them (`where`, `limit`, `paranoid`, …) describes the *target* query
- * that these keys go on to scope, and would be nonsense against the join model.
+ * Only the transaction and the request are carried over from the caller's
+ * options ({@link carriedOptions}): everything else in them (`where`, `limit`,
+ * `paranoid`, …) describes the *target* query that these keys go on to scope,
+ * and would be nonsense against the join model.
  */
 export async function btmKeys(host: AdapterRoutingHost, association: Association, source: AdapterRow, options?: AdapterQueryOptions): Promise<unknown[]> {
   const throughName = association.through as string;
@@ -125,10 +149,7 @@ export async function btmKeys(host: AdapterRoutingHost, association: Association
   if (where === false) {
     return [];
   }
-  const edges = await throughAdapter.findAll(throughName, {
-    where,
-    ...(opts?.transaction !== undefined ? {transaction: opts.transaction} : {}),
-  });
+  const edges = await throughAdapter.findAll(throughName, {where, ...carriedOptions(options, opts)});
   const keys: unknown[] = [];
   const seen = new Set<unknown>();
   for (const edge of edges) {
@@ -305,12 +326,10 @@ function btmWriteAccessors(host: AdapterRoutingHost, association: Association, s
     const where = merge(foreignKey, sourceValue, true, undefined);
     return targetValues === undefined ? where : merge(otherKey, targetValues, true, where);
   };
-  // Only the transaction crosses over: the rest of the caller's options describe
-  // the source's or the target's query, not the join model's.
-  const forThrough = async(options: AdapterQueryOptions | undefined) => {
-    const opts = await host.optionsForAdapter(association.source, throughName, options);
-    return opts?.transaction !== undefined ? {transaction: opts.transaction} : {};
-  };
+  // Only the transaction and the request cross over: the rest of the caller's
+  // options describe the source's or the target's query, not the join model's.
+  const forThrough = async(options: AdapterQueryOptions | undefined) =>
+    carriedOptions(options, await host.optionsForAdapter(association.source, throughName, options));
   const link = async function(this: InstanceRow, targets: AdapterRow | AdapterRow[], options?: AdapterQueryOptions) {
     // A join row is created, so it is the *through* model's create scope that
     // decides whether this principal may make the link at all. The existence
@@ -337,7 +356,9 @@ function btmWriteAccessors(host: AdapterRoutingHost, association: Association, s
     }
     for (const target of list(targets)) {
       const targetValue = targetAdapter.getValueFromInstance(target, targetKey);
-      const [existing] = await throughAdapter.findAll(throughName, {where: edgeWhere(sourceValue, targetValue), ...opts});
+      // Marked as ormize's own query: now that the request rides along, the
+      // scope-hook backstop would otherwise scope the probe it is meant to skip.
+      const [existing] = await throughAdapter.findAll(throughName, markSystemQuery({where: edgeWhere(sourceValue, targetValue), ...opts}));
       if (!existing) {
         await throughAdapter.getCreateFunction(throughName)({...attributes, [foreignKey]: sourceValue, [otherKey]: targetValue}, opts);
       } else if (Object.keys(attributes).length > 0) {

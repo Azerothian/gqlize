@@ -29,6 +29,7 @@ cleanly — that section is where working code breaks.
    - [Definition `type` slots are `unknown`, not `any`](#definition-type-slots-are-unknown-not-any)
    - [Multi-row mutations return every affected row](#multi-row-mutations-return-every-affected-row)
    - [`belongsToMany` `add`/`set` take bare filters; `through` needs a registered join model](#belongstomany-addset-take-bare-filters-through-needs-a-registered-join-model)
+   - [Join-model and side queries carry the request](#join-model-and-side-queries-carry-the-request)
    - [Every element of an explicit `include` is applied](#every-element-of-an-explicit-include-is-applied)
    - [Adapters agree on enum type names and enum value names](#adapters-agree-on-enum-type-names-and-enum-value-names)
    - [`field: String` works on every adapter](#field-string-works-on-every-adapter)
@@ -822,6 +823,24 @@ from the related rows that match the relation's `where` and read scope.
 
 A query that sent `required` on Valkey or across adapters now returns fewer rows: the ones it
 asked for. If you relied on getting every parent, drop `required`.
+
+### Join-model and side queries carry the request
+
+Some queries ormize issues for a request used to reach the adapter with only `{where,
+transaction}`: the join rows of a through-mode `belongsToMany`, the key lookups behind `required`,
+and the join-row reads and writes of a cross-adapter `belongsToMany`. A model hook on those models
+saw no `options.getGraphQLArgs`, so a hook that read the caller's role from it failed the whole read
+(#87). They now carry it, like every other query, and across adapters with the target adapter's
+own transaction only.
+
+Two consequences. A hook that authorizes from the request now runs with a principal on join
+models, so it narrows those reads as it narrows any other. And the row-scope backstop now enforces
+on these queries too, where it used to stand aside; since the engine already applies the same
+scope, that changes no result.
+
+A cross-adapter `required` with a `where` (`books(required: true, where: …)`) was also ignored on
+Sequelize: the adapter threw translating ids for a relation it does not hold, and the plan was
+dropped with only a log line. It now filters, global ids in that `where` included.
 
 ### Every element of an explicit `include` is applied
 

@@ -692,6 +692,11 @@ accessors (recursion depends on the graphql patch, see §12). The sub-fields per
   temporalize with a non-retryable `Forbidden`. A `set` whose entries carry `through` clears the
   links and links each entry with its own values (a kept link is rewritten with those values or the
   column defaults); a `set` with no `through` is one accessor call, as before.
+  A column's input type is built once per schema (`columnInputType` in
+  `create-mutation-input.ts`, cached on `SchemaCache.columnInputTypes`) and shared by every input
+  that writes it: the join model's own update input and each relationship's `ThroughInput`. The
+  type mapper builds a new enum per call, so an enum column on a join model otherwise put several
+  types of one name in the schema (#87).
 - **belongsTo / hasOne:** `create`, `update`, `set` (associate an existing record found by a
   where filter → `accessors.set`), `remove` (`Boolean` → disassociate via `set(null)`),
   `delete`, `restore`.
@@ -945,6 +950,10 @@ the query through the adapter. Key properties:
   its read scope and any `required` relations nested under it. Every other engine-applied
   descriptor is dropped from the plan; its rows come from its own resolver. A root left with no
   keys answers an empty page without a query. So `required` means the same on every adapter.
+  A cross-adapter descriptor's `where` reaches the engine with its global ids decoded: the
+  adapter that translates the rest of the plan leaves a relation it does not hold as it came
+  (Sequelize and MikroORM alike), and gqlize decodes that hop and everything beneath it against
+  each hop's own target (`packages/gqlize/src/graphql/utils/foreign-include-ids.ts`).
 - **Accurate totals.** When a per-parent limit is applied, the nested connection's `total` is
   fetched with a `count` (firing `beforeCount`) rather than reported as the page length. hasMany
   counts run against the target model with the foreign-key filter so `beforeCount` fires (the
@@ -1074,6 +1083,17 @@ filter: `applyEngineRequired` replaces it, before the adapter sees the plan, wit
 `<sourceKey> in [...]` on the model above it — the keys with a visible link matching
 `throughWhere` and the (scoped) target `where`. A parent left with no keys at the root answers
 with an empty page.
+
+Every query these paths issue carries the request, as every other read the engine makes for a
+caller does: the join-row read, the target key lookup behind `required`, the engine's own
+`beforeFind` on that lookup, and, across adapters, the join-row reads and writes of a
+`belongsToMany` (`sideQueryOptions` in `packages/ormize/src/engine/resolve-context.ts`;
+`carriedOptions` in `packages/ormize/src/cross-adapter.ts`). So a join model's hooks find the
+principal behind `options.getGraphQLArgs()`, and the scope-hook backstop re-imposes the scope
+applied by the engine. On another adapter only the request and that adapter's own transaction
+handle cross over, never the caller's transaction. The link-existence probe of a cross-adapter
+`add` stays unscoped (marked as a system query). These queries used to take only `{where,
+transaction}`, so a hook that read its principal from the request failed the read (#87).
 
 They come with cursor args `after`, `first`, `before`, `last`, `orderBy`, merged with the adapter's
 default list args (`where` filter + `include`). Cursors are index-based and carry the name of

@@ -88,6 +88,15 @@ export type SchemaCache = {
    * `GraphQLNonNull` themselves.
    */
   mutationInputFields: { [name: string]: GraphQLNullableInputType };
+  /**
+   * The input type of one model column, keyed by model and the field name the
+   * type mapper is asked for (`kindOptional`, `kindRequired`). A mapper builds a
+   * new enum instance on every call, and one column is asked for from several
+   * inputs — the model's own update input and the `through` input of each
+   * relationship that writes it — so without this a join model's enum column
+   * puts two types of the same name in one schema (#87).
+   */
+  columnInputTypes: { [key: string]: GraphQLInputType };
   basicFields: { [modelName: string]: GqlFieldMap };
   complexFields: { [modelName: string]: GqlFieldMap };
   relatedFields: { [modelName: string]: GqlFieldMap };

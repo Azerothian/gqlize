@@ -199,4 +199,19 @@ describe("replaceIdInArgs / replaceIdInInclude - translation reaches every hop",
       { codec },
     )).toThrow(mismatch("Thing.ownerId", "Owner", "Thing"));
   });
+
+  // A cross-adapter relation is wired by ormize, not by this adapter, and its
+  // target's models are not this adapter's to decode against. Reading the
+  // missing association threw, and gqlize dropped the whole include plan over
+  // it (#87). gqlize decodes such a hop itself (`foreign-include-ids.ts`).
+  it("leaves a relation it does not hold exactly as it came, beside one it does", () => {
+    const foreign = { target: "Elsewhere", associationType: "hasMany", required: true, where: { id: "own_7" } } as const;
+    const include = adapter.replaceIdInInclude(
+      [{ ...thingsInclude({ ownerId: "own_7" })[0], remote: foreign }],
+      "Owner",
+      undefined,
+      { codec },
+    );
+    expect(include).toEqual([{ ...thingsInclude({ ownerId: "7" })[0], remote: foreign }]);
+  });
 });

@@ -21,6 +21,7 @@ import { filterMerger } from "../cross-adapter";
 import { ThroughInputError } from "../through-input-error";
 import type { ResolutionHost } from "./resolution";
 import { runHook } from "./hooks";
+import { sideQueryOptions } from "./resolve-context";
 
 /** `resolveFindAll`, passed in rather than imported: `resolution.ts` imports this module. */
 export type FindAll = (
@@ -58,11 +59,17 @@ export function assertThroughArgs(association: Association, args: FindAllArgs, s
  * Join rows: the caller's join-row filter, ANDed with the association's foreign
  * key (when `sourceValues` is given) and other key (when `otherKeys` is), and
  * with the join model's read scope. Empty when that scope denies outright.
+ *
+ * The query carries the request (`sideQueryOptions`) like every other read the
+ * engine makes for a caller: the join model's own hooks read their principal
+ * from it, and the scope-hook backstop re-imposes the scope applied here (#87).
+ * `source` is the parent row when there is one; the `required` lookup runs
+ * before the parent query and has none.
  */
 async function loadJoinRows(
   self: ResolutionHost, association: Association,
   filter: {sourceValues?: unknown; otherKeys?: unknown[]; where?: unknown},
-  context: RequestContext, selection?: Selection,
+  context: RequestContext, selection?: Selection, source?: AdapterRow,
 ): Promise<AdapterRow[]> {
   const host = self.host;
   const joinName = association.through as string;
@@ -89,10 +96,7 @@ async function loadJoinRows(
   if (scoped === false) {
     return [];
   }
-  return joinAdapter.findAll(joinName, {
-    where: scoped,
-    ...(opts?.transaction !== undefined ? {transaction: opts.transaction} : {}),
-  });
+  return joinAdapter.findAll(joinName, sideQueryOptions(context, selection, source, opts, {where: scoped}));
 }
 
 /**
@@ -187,7 +191,7 @@ export async function resolveThroughRelationship(
   }
   const joinName = association.through as string;
   const joinAdapter = self.getModelAdapter(joinName);
-  const joinRows = await loadJoinRows(self, association, {sourceValues: sourceValue, where: args.throughWhere}, context, selection);
+  const joinRows = await loadJoinRows(self, association, {sourceValues: sourceValue, where: args.throughWhere}, context, selection, source);
   const byKey = new Map<string, {key: unknown; row: AdapterRow}>();
   for (const row of joinRows) {
     const key = joinAdapter.getValueFromInstance(row, association.otherKey as string);
@@ -243,13 +247,11 @@ export async function linkedSourceKeys(
   if (descriptor.where && Object.keys(descriptor.where).length > 0) {
     const targetAdapter = self.getModelAdapter(target);
     const opts = await self.optionsForAdapter(association.source, target, context) as AdapterQueryOptions | undefined;
-    const hooked = await runHook(self, target, "beforeFind", {
+    // The engine's `beforeFind` runs with the request too, as on every read.
+    const hooked = await runHook(self, target, "beforeFind", sideQueryOptions(context, selection, undefined, opts, {
       where: await targetAdapter.processFilterArgument(descriptor.where, whereOperatorsFor(self.getDefinition(target)), opts || {}, target),
-    });
-    const rows = await targetAdapter.findAll(target, {
-      where: hooked?.where,
-      ...(opts?.transaction !== undefined ? {transaction: opts.transaction} : {}),
-    });
+    }));
+    const rows = await targetAdapter.findAll(target, sideQueryOptions(context, selection, undefined, opts, {where: hooked?.where}));
     otherKeys = rows.map((r) => targetAdapter.getValueFromInstance(r, association.targetKey));
     if (otherKeys.length === 0) {
       return [];
