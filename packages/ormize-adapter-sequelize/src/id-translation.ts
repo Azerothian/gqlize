@@ -85,9 +85,19 @@ export function replaceIdInIncludeImpl(
   return (arrIncludeVar || []).map(
     (iv) => {
       return Object.keys(iv).reduce((o, relName) => {
+        const rel = host.getAssociation(defName, relName);
+        if (!rel) {
+          // A relationship this adapter does not hold — a cross-adapter one,
+          // which ormize wires itself — is left as it came, as the MikroORM
+          // adapter does: its ids belong to another adapter's models. Reading
+          // `rel.target` here threw, and gqlize answers a failed plan by dropping
+          // the whole plan, so a cross-adapter `required` with a `where`
+          // silently stopped filtering anything.
+          o[relName] = iv[relName];
+          return o;
+        }
         const { include, where, ...rest } = iv[relName];
         o[relName] = rest;
-        const rel = host.getAssociation(defName, relName);
         if (where) {
           o[relName].where = host.replaceIdInWhere(
             where,

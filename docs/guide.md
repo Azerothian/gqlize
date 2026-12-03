@@ -2053,6 +2053,13 @@ options: {
 }
 ```
 
+`getGraphQLArgs()` is on every query ormize issues for a request, not only the one the field
+asked for: the join-row reads and writes of a `belongsToMany` (registered join model or not, on one
+adapter or across two), the key lookups behind `required`, and counts. Its `context` is the
+request's, so an authorization hook can read its principal there wherever the model is reached
+from. A query your own code issues through `orm.models.X` has no `getGraphQLArgs` (there is no
+request), so a hook should still check for it, as above.
+
 Global hooks (all models) can be supplied via `new Ormize({ globalHooks: { … } })` or
 `db.addHook(name, fn)`. Some hook names — `beforeQuery`/`afterQuery`,
 `beforeConnect`/`afterConnect`, `beforeDefine`/`afterDefine`, `beforeInit`/`afterInit` and

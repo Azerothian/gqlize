@@ -19,7 +19,8 @@ import type {
   Selection, IncludeMap, FindAllArgs, OrderEntry, Association,
 } from "@azerothian/utilize/types/index";
 import type { PortableWhere } from "@azerothian/utilize/gate";
-import type { MutationHost, ResolveOptions } from "../types/engine";
+import type { MutationHost } from "../types/engine";
+import { createResolveContext } from "./resolve-context";
 import Events from "../events";
 
 import type { HookHost } from "./hooks";
@@ -95,28 +96,9 @@ export function countableFrom(getOptions: AdapterQueryOptions): AdapterQueryOpti
   });
 }
 
-// Build the resolve-context object passed to adapter fetch/mutation functions.
-// Hooks read `options.getGraphQLArgs().info`; gqlize sets `selection.raw` to the
-// real GraphQLResolveInfo so that behaviour is identical, while ormize itself
-// stays graphql-free (it only forwards the opaque `raw`).
-export function createResolveContext(context: RequestContext, selection: Selection | undefined, source: AdapterRow, options: AdapterQueryOptions = {}): ResolveOptions {
-  const base: ResolveOptions = {
-    getGraphQLArgs() {
-      return {
-        context,
-        info: selection?.raw,
-        source,
-      };
-    },
-  };
-  // Propagate an in-flight transaction (set by withTransaction) so every nested
-  // Sequelize call — create/update/destroy/findAll and relationship accessors —
-  // joins the same transaction and a multi-step mutation is atomic.
-  if (context && context.transaction) {
-    base.transaction = context.transaction;
-  }
-  return Object.assign(base, options);
-}
+// `createResolveContext` lives in `resolve-context.ts` so that the modules this
+// one imports (`through-reads.ts`, `required-filter.ts`) can build the same bag.
+export { createResolveContext };
 
 // Cursor-based offset from decoded `after`/`before` args (shared by the top-level
 // list resolver and the relationship resolver).
@@ -232,7 +214,10 @@ function expandComputedIncludeOrder(
  * the target model's own hooks behaving exactly as they do at the root.
  */
 async function resolveCrossAdapterRelationship(self: ResolutionHost, defName: string, association: Association, source: AdapterRow, args: FindAllArgs, context: RequestContext, selection?: Selection) {
-  const scope = await joinScope(self.host, association, source, context);
+  // A resolve bag, not the bare context: a `belongsToMany` reads its keys off
+  // the join model, and that query's hooks reach the request through
+  // `getGraphQLArgs` (#87).
+  const scope = await joinScope(self.host, association, source, createResolveContext(context, selection, source));
   const empty = scope.value === undefined || scope.value === null
     || (Array.isArray(scope.value) && scope.value.length === 0);
   if (scope.field === undefined || empty) {

@@ -6,6 +6,7 @@ import { globalKeyTargets } from "@azerothian/utilize/utils/global-keys";
 import { GraphQLResolveInfo } from "graphql";
 import type { FieldNode } from "graphql";
 import logger from "@azerothian/utilize/utils/logger";
+import { replaceIdInForeignHops } from "./graphql/utils/foreign-include-ids";
 import buildIncludeFromSelection, { mergeIncludeMaps, normaliseExplicitInclude, getChildSelectionSet, flattenFieldNodes, isConnectionCsvSelected, isConnectionRowsSelected } from "./graphql/utils/build-include-from-selection";
 import { methodOptionHooks, methodProjection, queryInstanceMethods, type MethodSelection } from "@azerothian/utilize/exposed-methods";
 import { getArgumentValues, type GraphQLObjectType } from "graphql";
@@ -66,6 +67,28 @@ export default class GqlizeBinding {
     } catch {
       return undefined;
     }
+  }
+  /**
+   * Decode the ids in an include plan's cross-adapter hops, which the adapter
+   * that translated the rest of the plan leaves alone — see
+   * `graphql/utils/foreign-include-ids.ts`. Runs once, after the adapter.
+   */
+  private decodeForeignHops<T>(defName: string, include: T, variableValues: unknown): T {
+    return replaceIdInForeignHops({
+      getAssociations: (d) => this.getAssociations(d),
+      getModelAdapter: (d) => this.getModelAdapter(d),
+      getGlobalKeys: (d) => this.getGlobalKeys(d),
+      globalKeyTargetsFor: (d) => this.globalKeyTargetsFor(d),
+      idCodec: this.idCodec,
+    }, defName, include, variableValues);
+  }
+
+  /** The adapter's `replaceIdInArgs`, then the cross-adapter hops of its `include`. */
+  private async replaceIdInArgs(defName: string, args: FindAllArgs, variableValues: unknown): Promise<FindAllArgs> {
+    const adapter = this.getModelAdapter(defName);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the adapter contract types variables as an open record
+    const a = await adapter.replaceIdInArgs(args, defName, variableValues as {[name: string]: any} | undefined, {codec: this.idCodec}) as FindAllArgs;
+    return a?.include !== undefined ? {...a, include: this.decodeForeignHops(defName, a.include, variableValues)} : a;
   }
   get models() { return this.orm.models; }
   getDefinition: AnyOrmize["getDefinition"] = (...a) => this.orm.getDefinition(...a);
@@ -320,7 +343,8 @@ export default class GqlizeBinding {
         try {
           let astInclude = buildIncludeFromSelection(this, defName, info.fieldNodes[0], info, undefined, this.cursorCodec);
           if (astInclude) {
-            astInclude = adapter.replaceIdInInclude(astInclude, defName, info.variableValues, {codec: this.idCodec});
+            astInclude = this.decodeForeignHops(defName,
+              adapter.replaceIdInInclude(astInclude, defName, info.variableValues, {codec: this.idCodec}), info.variableValues);
           }
           // `include` is one of the open keys on the args bag — see {@link FindAllArgs}.
           // Every element of it, in either argument shape: an `explicit[0]`
@@ -361,10 +385,9 @@ export default class GqlizeBinding {
    * driving a relationship hop outside a GraphQL request has.
    */
   resolveManyRelationship = async(defName: string, association: Association, source: AdapterRow, args: FindAllArgs, context: RequestContext, info?: GraphQLResolveInfo) => {
-    const adapter = this.getModelAdapter(defName);
     // Relay-translate the (top-level) list args before the engine; the engine's
     // internal filter translations use `selection.translateFilter`.
-    const a = await adapter.replaceIdInArgs(args, defName, info?.variableValues, {codec: this.idCodec});
+    const a = await this.replaceIdInArgs(defName, args, info?.variableValues);
     return this.orm.resolveManyRelationship(defName, association, source, a, context, this.buildSelection(defName, info));
   }
   resolveSingleRelationship = async(defName: string, association: Association, source: AdapterRow, args: FindAllArgs, context: RequestContext, info?: GraphQLResolveInfo) => {
@@ -374,8 +397,7 @@ export default class GqlizeBinding {
   // `node(id:)` fetches through this path deliberately without one, so the
   // interface-level selection cannot narrow which columns are loaded.
   resolveFindAll = async(defName: string, source: AdapterRow, args: FindAllArgs, context: RequestContext, info?: GraphQLResolveInfo) => {
-    const adapter = this.getModelAdapter(defName);
-    const a = await adapter.replaceIdInArgs(args, defName, info?.variableValues, {codec: this.idCodec});
+    const a = await this.replaceIdInArgs(defName, args, info?.variableValues);
     const selection = this.buildSelection(defName, info, a);
     return this.orm.resolveFindAll(defName, source, a, context, selection);
   }

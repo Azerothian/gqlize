@@ -26,7 +26,7 @@ import { claimCreateDeferral } from "./create-deferral";
 import { resolveRowScope, scopedWriteWhere, assertRowsInScope, scopeMiss as scopeMissFn, embedThroughScopes } from "./scope-bridge";
 import type { ReadCacheHost } from "./read-cache-bridge";
 import { writeFootprint } from "./read-cache-bridge";
-import { createResolveContext } from "./resolution";
+import { createResolveContext } from "./resolve-context";
 
 // ---------------------------------------------------------------------------
 // Postgres RLS error mapping (RFC §6.5)

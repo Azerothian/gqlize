@@ -10,6 +10,7 @@ export default function createSchemaCache() {
     mutationInputs: {},
     mutationModels: {},
     mutationInputFields: {},
+    columnInputTypes: {},
     basicFields: {},
     complexFields: {},
     relatedFields: {},

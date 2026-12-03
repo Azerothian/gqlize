@@ -28,6 +28,7 @@ import type {
 } from "@azerothian/utilize/types/index";
 import type { ResolutionHost } from "./resolution";
 import { runHook } from "./hooks";
+import { sideQueryOptions } from "./resolve-context";
 import { isThroughRead, linkedSourceKeys } from "./through-reads";
 
 /** Why the engine, not the adapter, has to apply a relation; `undefined` when the adapter can. */
@@ -95,11 +96,11 @@ async function targetValues(
   if (scoped === false) {
     return [];
   }
-  const hooked = await runHook(self, target, "beforeFind", {where: scoped});
-  const rows = await targetAdapter.findAll(target, {
-    where: hooked?.where,
-    ...(opts?.transaction !== undefined ? {transaction: opts.transaction} : {}),
-  });
+  // With the request, as on every read (#87): the target's hooks — the engine's
+  // `beforeFind` here and the adapter's own on the query — read their principal
+  // from `getGraphQLArgs`. There is no parent row yet: this runs to filter it.
+  const hooked = await runHook(self, target, "beforeFind", sideQueryOptions(context, selection, undefined, opts, {where: scoped}));
+  const rows = await targetAdapter.findAll(target, sideQueryOptions(context, selection, undefined, opts, {where: hooked?.where}));
   return distinct(rows.map((row) => targetAdapter.getValueFromInstance(row, column)));
 }
 

@@ -117,6 +117,13 @@ order: lint needs a program that compiles.
   adapter (keyed on `throughModel` alone, so the join model's read scope always hides links); never
   let one reach an adapter's JOIN. The include builder plans it only as a `required` filter, which
   `applyEngineRequired` strips out before the adapter runs.
+- **Every engine query carries the request.** An adapter call the engine makes for a caller gets
+  its options from `createResolveContext` or, for a side query (join rows, `required` lookups),
+  `sideQueryOptions` (`ormize/src/engine/resolve-context.ts`); across adapters, `carriedOptions`
+  (`ormize/src/cross-adapter.ts`). Never a bare `{where, transaction}`: hooks and the scope
+  backstop read the principal from `getGraphQLArgs`, and losing it crashed authorization hooks
+  on join models (#87). `through-context-*.test.ts` arms a global hook that fails any query
+  issued during a request without it.
 - **Permission keys.** A new key on `Permission` goes in exactly one of `BUILD_TIME_PERMISSION_KEYS` or
   `RESOLUTION_TIME_PERMISSION_KEYS` (`utilize/src/gate.ts`). The typecheck fails if it's missing from
   both or listed in both. Code under `gqlize/src/graphql/*` builds the schema synchronously, so it must
